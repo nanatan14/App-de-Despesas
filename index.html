@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>App de Controle de Gastos</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        /* Animações e Estilos Customizados */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        .animate-in { animation: fadeIn 0.3s ease-out; }
+        .slide-in { animation: slideIn 0.3s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes slideIn { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+        
+        /* Esconder barra de rolagem mas permitir scroll */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        input[type="date"]::-webkit-calendar-picker-indicator {
+            cursor: pointer;
+            opacity: 0.6;
+            transition: 0.2s;
+        }
+        input[type="date"]::-webkit-calendar-picker-indicator:hover { opacity: 1; }
+    </style>
+</head>
+<body class="bg-slate-50 flex justify-center text-slate-800 antialiased">
+
+    <!-- Container Principal do App -->
+    <div class="w-full max-w-md bg-white shadow-xl min-h-screen flex flex-col relative overflow-hidden">
+        
+        <!-- Área de Conteúdo Rolável -->
+        <div id="main-content" class="flex-1 overflow-y-auto pb-24 no-scrollbar relative">
+            <!-- As telas serão injetadas aqui pelo JavaScript -->
+        </div>
+
+        <!-- Navegação Inferior -->
+        <div id="bottom-nav" class="hidden absolute bottom-0 w-full bg-white border-t border-slate-100 py-2 px-6 shadow-[0_-4px_10px_-1px_rgba(0,0,0,0.05)] z-40">
+            <div class="flex justify-between items-center relative">
+                <button onclick="window.app.setView('dashboard')" class="nav-btn flex flex-col items-center p-2 transition-colors text-slate-400" data-view="dashboard">
+                    <i data-lucide="home" class="w-[22px] h-[22px]"></i>
+                    <span class="text-[10px] mt-1 font-medium">Início</span>
+                </button>
+
+                <button onclick="window.app.setView('reports')" class="nav-btn flex flex-col items-center p-2 transition-colors text-slate-400" data-view="reports">
+                    <i data-lucide="bar-chart-3" class="w-[22px] h-[22px]"></i>
+                    <span class="text-[10px] mt-1 font-medium">Relatórios</span>
+                </button>
+
+                <div class="w-12"></div> <!-- Espaço para o FAB -->
+
+                <button onclick="window.app.setView('history')" class="nav-btn flex flex-col items-center p-2 transition-colors text-slate-400" data-view="history">
+                    <i data-lucide="list" class="w-[22px] h-[22px]"></i>
+                    <span class="text-[10px] mt-1 font-medium">Histórico</span>
+                </button>
+
+                <button class="flex flex-col items-center p-2 text-slate-300 cursor-default">
+                    <i data-lucide="wallet" class="w-[22px] h-[22px]"></i>
+                    <span class="text-[10px] mt-1 font-medium">Carteira</span>
+                </button>
+
+                <!-- Botão Flutuante (Acesso Rápido) -->
+                <button onclick="window.app.openAddExpense()" class="absolute left-1/2 -translate-x-1/2 -top-8 flex items-center justify-center w-14 h-14 bg-emerald-500 hover:bg-emerald-600 text-white rounded-full shadow-lg shadow-emerald-500/40 transition-transform active:scale-95 border-4 border-white">
+                    <i data-lucide="plus" class="w-7 h-7"></i>
+                </button>
+            </div>
+        </div>
+        
+        <!-- Modal de Confirmação (Injetado via JS) -->
+        <div id="modal-container"></div>
+    </div>
+
+    <!-- Módulo Lógico Principal (Vanilla JS) -->
+    <script type="module">
+        import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+        import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+        import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, updateDoc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+
+        // --- Configuração do Firebase ---
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+            // Caso rode localmente fora do ambiente gerador, insira as chaves reais aqui.
+        };
+        const appFirebase = Object.keys(firebaseConfig).length > 0 ? initializeApp(firebaseConfig) : null;
+        const auth = appFirebase ? getAuth(appFirebase) : null;
+        const db = appFirebase ? getFirestore(appFirebase) : null;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        const DEFAULT_CATEGORIES = [
+            { id: 'Alimentação', color: '#f59e0b', icon: '🍔' },
+            { id: 'Transporte', color: '#3b82f6', icon: '🚗' },
+            { id: 'Lazer', color: '#8b5cf6', icon: '🎉' },
+            { id: 'Contas Fixas', color: '#ef4444', icon: '📄' },
+            { id: 'Outros', color: '#64748b', icon: '📦' }
+        ];
+
+        // --- Estado Global do App ---
+        const state = {
+            view: 'auth', // 'auth', 'pending', 'dashboard', 'reports', 'history', 'add', 'edit', 'admin'
+            authMode: 'login', // 'login', 'register', 'forgot'
+            firebaseUser: null,
+            appAccount: null,
+            accounts: [],
+            expenses: [],
+            categories: [...DEFAULT_CATEGORIES],
+            selectedDate: new Date(),
+            editingExpense: null,
+            authError: '',
+            authSuccess: '',
+            unsubExpenses: null,
+            unsubCategories: null
+        };
+
+        // --- Objeto Global para funções invocadas pelo HTML (onclick) ---
+        window.app = {};
+
+        // === 1. INICIALIZAÇÃO E AUTENTICAÇÃO ===
+        async function initAuth() {
+            if (!auth) return;
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) { console.error("Erro de Auth:", error); }
+        }
+
+        if (auth) {
+            initAuth();
+            onAuthStateChanged(auth, (user) => {
+                state.firebaseUser = user;
+                if (user) {
+                    // Escuta global de contas
+                    const accRef = collection(db, 'artifacts', appId, 'public', 'data', 'accounts');
+                    onSnapshot(accRef, (snap) => {
+                        state.accounts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                        checkAppAccountStatus();
+                        render();
+                    }, err => console.error(err));
+                }
+            });
+        } else {
+             // Fallback local se não houver Firebase
+             render();
+        }
+
+        function checkAppAccountStatus() {
+            if (state.appAccount) {
+                const updatedAcc = state.accounts.find(a => a.id === state.appAccount.id);
+                if (updatedAcc) {
+                    state.appAccount = updatedAcc;
+                    if (updatedAcc.status === 'pending' && state.view !== 'pending') {
+                        state.view = 'pending';
+                    } else if (updatedAcc.status === 'approved' && (state.view === 'pending' || state.view === 'auth')) {
+                        state.view = 'dashboard';
+                        loadUserData();
+                    }
+                } else {
+                    // Conta deletada
+                    handleLogout();
+                }
+            }
+        }
+
+        function loadUserData() {
+            if (!state.firebaseUser || !state.appAccount || !db) return;
+            
+            if (state.unsubExpenses) state.unsubExpenses();
+            if (state.unsubCategories) state.unsubCategories();
+
+            const expRef = collection(db, 'artifacts', appId, 'public', 'data', `expenses_${state.appAccount.id}`);
+            state.unsubExpenses = onSnapshot(expRef, snap => {
+                state.expenses = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                render();
+            });
+
+            const catRef = collection(db, 'artifacts', appId, 'public', 'data', `categories_${state.appAccount.id}`);
+            state.unsubCategories = onSnapshot(catRef, snap => {
+                const userCats = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                state.categories = userCats.length > 0 ? userCats : [...DEFAULT_CATEGORIES];
+                render();
+            });
+        }
+
+        window.app.handleAuthSubmit = async (e) => {
+            e.preventDefault();
+            state.authError = ''; state.authSuccess = '';
+            
+            const email = document.getElementById('authEmail').value.toLowerCase();
+            const password = document.getElementById('authPassword').value;
+            const birthDate = document.getElementById('authBirth') ? document.getElementById('authBirth').value : '';
+
+            if (state.authMode === 'login') {
+                const acc = state.accounts.find(a => a.email === email && a.password === password);
+                if (acc) {
+                    state.appAccount = acc;
+                    state.view = acc.status === 'pending' ? 'pending' : (acc.role === 'admin' ? 'dashboard' : 'dashboard');
+                    if (acc.status === 'approved') loadUserData();
+                } else {
+                    state.authError = 'E-mail ou senha incorretos.';
+                }
+            } else if (state.authMode === 'register') {
+                if (state.accounts.some(a => a.email === email)) {
+                    state.authError = 'Este e-mail já está em uso.';
+                } else if (!birthDate) {
+                    state.authError = 'Informe sua data de nascimento.';
+                } else {
+                    const isAdmin = email === 'admin@financas.com';
+                    const newId = Date.now().toString();
+                    const newAcc = {
+                        email, password, birthDate,
+                        role: isAdmin ? 'admin' : 'user',
+                        status: isAdmin ? 'approved' : 'pending',
+                        createdAt: Date.now()
+                    };
+                    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'accounts', newId), newAcc);
+                    state.appAccount = { id: newId, ...newAcc };
+                    state.view = isAdmin ? 'dashboard' : 'pending';
+                    if (isAdmin) loadUserData();
+                }
+            } else if (state.authMode === 'forgot') {
+                const acc = state.accounts.find(a => a.email === email);
+                if (!acc) {
+                    state.authError = 'E-mail não encontrado.';
+                } else if (acc.birthDate !== birthDate) {
+                    state.authError = 'Data de nascimento incorreta.';
+                } else {
+                    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'accounts', acc.id), { password });
+                    state.authSuccess = 'Senha redefinida com sucesso! Faça login.';
+                    state.authMode = 'login';
+                }
+            }
+            render();
+        };
+
+        window.app.setAuthMode = (mode) => {
+            state.authMode = mode;
+            state.authError = '';
+            state.authSuccess = '';
+            render();
+        };
+
+        function handleLogout() {
+            state.appAccount = null;
+            state.view = 'auth';
+            state.expenses = [];
+            if (state.unsubExpenses) state.unsubExpenses();
+            if (state.unsubCategories) state.unsubCategories();
+            render();
+        }
+        window.app.logout = handleLogout;
+
+        // === 2. FUNÇÕES DE DADOS (DB) ===
+        window.app.saveExpense = async (e) => {
+            e.preventDefault();
+            const amountStr = document.getElementById('expAmount').value;
+            if (!amountStr || amountStr === 'R$ 0,00') return;
+
+            const numericAmount = parseFloat(amountStr.replace(/[R$\s.]/g, '').replace(',', '.'));
+            let categoryId = state.categories[0]?.id;
+            // Busca a categoria ativa no DOM
+            document.querySelectorAll('.cat-btn').forEach(btn => {
+                if(btn.classList.contains('bg-slate-800')) categoryId = btn.dataset.id;
+            });
+
+            const data = {
+                name: document.getElementById('expName').value || categoryId,
+                amount: numericAmount,
+                category: categoryId,
+                date: document.getElementById('expDate').value
+            };
+
+            const [y, m, d] = data.date.split('-');
+            state.selectedDate = new Date(y, m - 1, d);
+
+            if (state.editingExpense) {
+                const ref = doc(db, 'artifacts', appId, 'public', 'data', `expenses_${state.appAccount.id}`, state.editingExpense.id);
+                await updateDoc(ref, data);
+                state.view = 'history';
+            } else {
+                const docId = Date.now().toString();
+                const ref = doc(db, 'artifacts', appId, 'public', 'data', `expenses_${state.appAccount.id}`, docId);
+                await setDoc(ref, data);
+                state.view = 'dashboard';
+            }
+            state.editingExpense = null;
+            render();
+        };
+
+        window.app.deleteExpense = async (id) => {
+            await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', `expenses_${state.appAccount.id}`, id));
+            document.getElementById('modal-container').innerHTML = ''; // Fecha modal
+        };
+
+        window.app.confirmDelete = (id, name, amount) => {
+            const formatted = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(amount);
+            document.getElementById('modal-container').innerHTML = `
+                <div class="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4 backdrop-blur-sm animate-in">
+                    <div class="bg-white rounded-3xl p-6 w-full max-w-xs shadow-2xl scale-100 transition-transform">
+                        <div class="w-12 h-12 bg-red-100 text-red-500 rounded-full flex items-center justify-center mb-4">
+                            <i data-lucide="trash-2"></i>
+                        </div>
+                        <h3 class="text-lg font-bold text-slate-800 mb-2">Excluir despesa?</h3>
+                        <p class="text-sm text-slate-500 mb-6 leading-relaxed">
+                            Tem certeza que deseja excluir <strong>${name}</strong> no valor de <strong>${formatted}</strong>? Esta ação não pode ser desfeita.
+                        </p>
+                        <div class="flex gap-3">
+                            <button onclick="document.getElementById('modal-container').innerHTML=''" class="flex-1 py-3 bg-slate-100 text-slate-700 font-bold rounded-xl hover:bg-slate-200 transition-colors">Cancelar</button>
+                            <button onclick="window.app.deleteExpense('${id}')" class="flex-1 py-3 bg-red-500 text-white font-bold rounded-xl hover:bg-red-600 transition-colors shadow-lg shadow-red-500/30">Excluir</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+            lucide.createIcons();
+        };
+
+        window.app.saveNewCategory = async () => {
+            const name = document.getElementById('newCatName').value.trim();
+            const icon = document.getElementById('newCatIcon').value || '📦';
+            const color = document.getElementById('newCatColor').value;
+            
+            if(!name || state.categories.some(c => c.id.toLowerCase() === name.toLowerCase())) return;
+
+            const newCat = { id: name, icon, color };
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', `categories_${state.appAccount.id}`, name), newCat);
+            
+            // Simula clique na categoria recém criada
+            setTimeout(() => {
+                const btn = document.querySelector(`.cat-btn[data-id="${name}"]`);
+                if(btn) btn.click();
+            }, 100);
+            renderFormCategories(); // Re-render local sem piscar tudo
+        };
+
+        // --- Funções de Navegação e Helpers ---
+        window.app.setView = (v) => { state.view = v; render(); };
+        window.app.openAddExpense = () => { state.editingExpense = null; state.view = 'add'; render(); };
+        window.app.openEditExpense = (id) => { 
+            state.editingExpense = state.expenses.find(e => e.id === id); 
+            state.view = 'edit'; 
+            render(); 
+        };
+        window.app.changeMonth = (offset) => {
+            const d = new Date(state.selectedDate);
+            d.setMonth(d.getMonth() + offset);
+            state.selectedDate = d;
+            render();
+        };
+        window.app.maskCurrency = (input) => {
+            let value = input.value.replace(/\D/g, ''); 
+            if (value === '') { input.value = ''; return; }
+            const floatValue = parseInt(value, 10) / 100;
+            input.value = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(floatValue);
+            document.getElementById('saveExpBtn').disabled = floatValue === 0;
+        };
+
+        // === 3. FUNÇÕES DE RENDERIZAÇÃO (UI) ===
+        function getFilteredExpenses() {
+            const m = state.selectedDate.getMonth();
+            const y = state.selectedDate.getFullYear();
+            return state.expenses.filter(exp => {
+                const [expY, expM] = exp.date.split('-');
+                return parseInt(expM) - 1 === m && parseInt(expY) === y;
+            });
+        }
+
+        function formatCurrency(val) {
+            return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+        }
+
+        function getMonthSelectorHTML() {
+            const name = state.selectedDate.toLocaleString('pt-BR', { month: 'long', year: 'numeric' });
+            return `
+                <div class="flex items-center justify-between bg-white px-4 py-3 rounded-2xl shadow-sm mb-6 border border-slate-100">
+                    <button onclick="window.app.changeMonth(-1)" class="p-2 text-slate-400 hover:text-slate-800 bg-slate-50 rounded-full transition-colors"><i data-lucide="chevron-left" class="w-5 h-5"></i></button>
+                    <span class="font-semibold text-slate-700 capitalize tracking-wide">${name}</span>
+                    <button onclick="window.app.changeMonth(1)" class="p-2 text-slate-400 hover:text-slate-800 bg-slate-50 rounded-full transition-colors"><i data-lucide="chevron-right" class="w-5 h-5"></i></button>
+                </div>
+            `;
+        }
+
+        function renderAuth() {
+            const isLogin = state.authMode === 'login';
+            const isForgot = state.authMode === 'forgot';
+            
+            let html = `
+            <div class="min-h-screen bg-slate-900 flex justify-center items-center p-4 w-full h-full absolute inset-0 z-50">
+                <div class="w-full max-w-md bg-white p-8 rounded-3xl shadow-2xl animate-in">
+                    <div class="flex justify-center mb-8">
+                        <div class="w-16 h-16 bg-blue-100 rounded-2xl flex items-center justify-center text-blue-600 shadow-inner">
+                            <i data-lucide="pie-chart" class="w-8 h-8"></i>
+                        </div>
+                    </div>
+                    <h2 class="text-2xl font-bold text-center text-slate-800 mb-2">
+                        ${isLogin ? 'Bem-vindo de volta' : (isForgot ? 'Recuperar Senha' : 'Criar nova conta')}
+                    </h2>
+                    <p class="text-center text-slate-500 text-sm mb-8">
+                        ${isLogin ? 'Insira seus dados para acessar.' : (isForgot ? 'Valide sua identidade.' : 'Organize sua vida financeira.')}
+                    </p>
+                    
+                    ${state.authError ? `<div class="mb-6 p-3 bg-red-50 border border-red-100 text-red-600 text-sm rounded-xl flex items-center"><i data-lucide="alert-circle" class="w-4 h-4 mr-2"></i> ${state.authError}</div>` : ''}
+                    ${state.authSuccess ? `<div class="mb-6 p-3 bg-emerald-50 border border-emerald-100 text-emerald-600 text-sm rounded-xl flex items-center"><i data-lucide="shield-check" class="w-4 h-4 mr-2"></i> ${state.authSuccess}</div>` : ''}
+
+                    <form onsubmit="window.app.handleAuthSubmit(event)" class="space-y-4">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 uppercase mb-2">E-mail</label>
+                            <input id="authEmail" type="email" required class="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-blue-500" placeholder="seu@email.com">
+                        </div>
+                        
+                        ${!isLogin ? `
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 uppercase mb-2">Data de Nascimento</label>
+                            <input id="authBirth" type="date" required class="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-blue-500 text-slate-700">
+                            <p class="text-[10px] text-slate-400 mt-1">${isForgot ? 'Digite sua data de nascimento para validar.' : 'Usada para recuperar sua senha.'}</p>
+                        </div>` : ''}
+
+                        <div>
+                            <label class="block text-xs font-bold text-slate-500 uppercase mb-2">${isForgot ? 'Nova Senha' : 'Senha'}</label>
+                            <input id="authPassword" type="password" required minlength="4" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-blue-500" placeholder="••••••••">
+                            ${isLogin ? `<div class="mt-2 text-right"><button type="button" onclick="window.app.setAuthMode('forgot')" class="text-xs font-bold text-blue-600">Esqueceu a senha?</button></div>` : ''}
+                        </div>
+                        
+                        <button type="submit" class="w-full bg-blue-600 text-white font-bold py-4 rounded-xl shadow-lg shadow-blue-600/30 hover:bg-blue-700 mt-4">
+                            ${isLogin ? 'Acessar Conta' : (isForgot ? 'Redefinir Senha' : 'Solicitar Acesso')}
+                        </button>
+                    </form>
+
+                    <div class="mt-8 text-center flex flex-col gap-3">
+                        ${!isLogin ? `<button onclick="window.app.setAuthMode('login')" class="text-slate-500 text-sm font-medium">Voltar para o Login</button>` : ''}
+                        ${isLogin ? `<button onclick="window.app.setAuthMode('register')" class="text-slate-500 text-sm font-medium">Não tem uma conta? Cadastre-se</button>` : ''}
+                    </div>
+                </div>
+            </div>`;
+            document.getElementById('main-content').innerHTML = html;
+        }
+
+        function renderDashboard() {
+            const filtered = getFilteredExpenses();
+            const monthlyTotal = filtered.reduce((s, e) => s + e.amount, 0);
+            
+            const catTotals = state.categories.map(c => ({
+                ...c, total: filtered.filter(e => e.category === c.id).reduce((s, e) => s + e.amount, 0)
+            })).filter(c => c.total > 0).sort((a,b) => b.total - a.total);
+
+            let gradientStr = "#e2e8f0 0% 100%";
+            if (monthlyTotal > 0) {
+                let current = 0;
+                gradientStr = catTotals.map(c => {
+                    let perc = (c.total / monthlyTotal) * 100;
+                    let step = `${c.color} ${current}% ${current + perc}%`;
+                    current += perc; return step;
+                }).join(', ');
+            }
+
+            let html = `
+            <div class="p-6 animate-in">
+                <header class="flex justify-between items-start mb-6">
+                    <div>
+                        <h2 class="text-slate-400 text-xs font-bold uppercase tracking-wider mb-1">Logado como</h2>
+                        <h1 class="text-sm font-bold text-slate-800 truncate max-w-[180px]">${state.appAccount.email}</h1>
+                    </div>
+                    <div class="flex gap-2">
+                        ${state.appAccount.role === 'admin' ? `<button onclick="window.app.setView('admin')" class="w-10 h-10 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-600"><i data-lucide="shield-check" class="w-5 h-5"></i></button>` : ''}
+                        <button onclick="window.app.logout()" class="w-10 h-10 bg-slate-100 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-200"><i data-lucide="log-out" class="w-5 h-5"></i></button>
+                    </div>
+                </header>
+
+                ${getMonthSelectorHTML()}
+
+                <div class="bg-slate-900 rounded-3xl p-6 text-white mb-8 shadow-xl shadow-slate-900/20 relative overflow-hidden">
+                    <div class="absolute -right-10 -top-10 w-32 h-32 bg-white opacity-5 rounded-full blur-2xl"></div>
+                    <p class="text-slate-300 text-sm mb-1 font-medium">Total de Gastos</p>
+                    <h2 class="text-4xl font-bold tracking-tight">${formatCurrency(monthlyTotal)}</h2>
+                </div>
+
+                <div class="mb-6 bg-white p-5 rounded-3xl border border-slate-100 shadow-sm">
+                    <h3 class="text-md font-semibold text-slate-800 mb-6 flex items-center"><i data-lucide="pie-chart" class="w-4 h-4 mr-2 text-slate-400"></i> Divisão por Categoria</h3>
+                    
+                    ${monthlyTotal > 0 ? `
+                        <div class="flex flex-col items-center">
+                            <div class="w-40 h-40 rounded-full mb-6 shadow-inner relative" style="background: conic-gradient(${gradientStr})">
+                                <div class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-20 h-20 bg-white rounded-full flex items-center justify-center">
+                                    <span class="text-slate-400 text-xs font-semibold">100%</span>
+                                </div>
+                            </div>
+                            <div class="w-full space-y-4">
+                                ${catTotals.map(c => `
+                                    <div class="flex items-center justify-between">
+                                        <div class="flex items-center">
+                                            <div class="w-8 h-8 rounded-full flex items-center justify-center mr-3 text-sm" style="background-color: ${c.color}20">${c.icon}</div>
+                                            <span class="text-sm font-medium text-slate-700">${c.id}</span>
+                                        </div>
+                                        <div class="text-sm font-bold text-slate-800">${formatCurrency(c.total)}</div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    ` : `<div class="text-center py-6"><p class="text-slate-400 text-sm">Nenhum gasto neste mês.</p></div>`}
+                </div>
+            </div>`;
+            document.getElementById('main-content').innerHTML = html;
+        }
+
+        function renderReports() {
+            const filtered = getFilteredExpenses();
+            const m = state.selectedDate.getMonth();
+            const y = state.selectedDate.getFullYear();
+            const mTotal = filtered.reduce((s, e) => s + e.amount, 0);
+
+            // Evolução
+            const prevM = m === 0 ? 11 : m - 1;
+            const prevY = m === 0 ? y - 1 : y;
+            const prevTotal = state.expenses.filter(e => {
+                const [ey, em] = e.date.split('-');
+                return parseInt(em)-1 === prevM && parseInt(ey) === prevY;
+            }).reduce((s,e) => s + e.amount, 0);
+            
+            const evo = prevTotal === 0 ? (mTotal > 0 ? 100 : 0) : ((mTotal - prevTotal) / prevTotal) * 100;
+            
+            // Media Diaria
+            const today = new Date();
+            const isCurr = today.getMonth() === m && today.getFullYear() === y;
+            const daysElapsed = isCurr ? today.getDate() : new Date(y, m+1, 0).getDate();
+            const avg = mTotal / (daysElapsed || 1);
+
+            // Sazonalidade
+            const weekDays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+            const season = new Array(7).fill(0);
+            filtered.forEach(e => {
+                const [ey, em, ed] = e.date.split('-');
+                season[new Date(ey, em-1, ed).getDay()] += e.amount;
+            });
+            const maxS = Math.max(...season);
+
+            // Maiores despesas
+            const top = [...filtered].sort((a,b) => b.amount - a.amount).slice(0, 3);
+
+            let html = `
+            <div class="p-6 animate-in">
+                <h2 class="text-xl font-bold text-slate-800 mb-6">Inteligência</h2>
+                ${getMonthSelectorHTML()}
+                
+                <div class="grid grid-cols-2 gap-4 mb-6">
+                    <div class="bg-white p-4 rounded-3xl border border-slate-100 shadow-sm flex flex-col justify-between">
+                        <div class="w-10 h-10 rounded-full flex items-center justify-center mb-3 ${evo > 0 ? 'bg-red-100 text-red-500' : 'bg-emerald-100 text-emerald-500'}">
+                            <i data-lucide="${evo > 0 ? 'trending-up' : 'trending-down'}"></i>
+                        </div>
+                        <p class="text-xs text-slate-500 font-medium">Evolução Mensal</p>
+                        <p class="text-lg font-bold text-slate-800">${evo > 0 ? '+' : ''}${evo.toFixed(1)}%</p>
+                    </div>
+                    <div class="bg-white p-4 rounded-3xl border border-slate-100 shadow-sm flex flex-col justify-between">
+                        <div class="w-10 h-10 rounded-full flex items-center justify-center mb-3 bg-blue-100 text-blue-500">
+                            <i data-lucide="calendar-days"></i>
+                        </div>
+                        <p class="text-xs text-slate-500 font-medium">Média Diária</p>
+                        <p class="text-lg font-bold text-slate-800">${formatCurrency(avg)}</p>
+                    </div>
+                </div>
+
+                <div class="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm mb-6">
+                    <h3 class="text-sm font-bold text-slate-800 mb-4">Gastos por Dia da Semana</h3>
+                    <div class="flex items-end justify-between h-32 gap-2">
+                        ${season.map((v, i) => {
+                            const h = maxS > 0 ? (v/maxS)*100 : 0;
+                            return `
+                            <div class="flex flex-col items-center flex-1 h-full justify-end">
+                                <div class="w-full bg-slate-100 rounded-t-md relative flex items-end" style="height:100%">
+                                    <div class="bg-blue-500 rounded-t-md w-full transition-all duration-500" style="height:${h}%"></div>
+                                </div>
+                                <span class="text-[10px] text-slate-500 mt-2 font-medium">${weekDays[i]}</span>
+                            </div>`;
+                        }).join('')}
+                    </div>
+                </div>
+
+                <div class="mb-6">
+                    <h3 class="text-sm font-bold text-slate-800 mb-3 px-1">Maiores Despesas do Mês</h3>
+                    <div class="space-y-3">
+                        ${top.length > 0 ? top.map((e, idx) => `
+                            <div class="bg-white p-3 px-4 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
+                                <div class="flex items-center gap-3">
+                                    <div class="w-6 h-6 rounded-full bg-red-100 text-red-600 flex items-center justify-center text-xs font-bold">${idx + 1}</div>
+                                    <span class="font-semibold text-slate-700 text-sm truncate max-w-[120px]">${e.name}</span>
+                                </div>
+                                <span class="font-bold text-slate-800 text-sm">${formatCurrency(e.amount)}</span>
+                            </div>
+                        `).join('') : '<p class="text-sm text-slate-400 px-1">Nenhum dado.</p>'}
+                    </div>
+                </div>
+            </div>`;
+            document.getElementById('main-content').innerHTML = html;
+        }
+
+        function renderHistory() {
+            const filtered = getFilteredExpenses();
+            
+            // Agrupar por data
+            const groups = {};
+            filtered.forEach(e => {
+                if(!groups[e.date]) groups[e.date] = [];
+                groups[e.date].push(e);
+            });
+            const groupedArray = Object.keys(groups).sort((a,b) => new Date(b) - new Date(a)).map(d => ({ date: d, items: groups[d] }));
+
+            let html = `
+            <div class="p-6 animate-in relative">
+                <header class="mb-6"><h2 class="text-xl font-bold text-slate-800">Extrato</h2></header>
+                ${getMonthSelectorHTML()}
+
+                ${groupedArray.length === 0 ? `
+                    <div class="text-center mt-20 text-slate-400 flex flex-col items-center">
+                        <i data-lucide="alert-circle" class="w-12 h-12 mb-4 opacity-20"></i>
+                        <p>Nenhuma despesa registrada neste mês.</p>
+                    </div>
+                ` : `
+                    <div class="space-y-6">
+                        ${groupedArray.map(g => {
+                            const [y, m, d] = g.date.split('-');
+                            const dStr = new Date(y, m-1, d).toLocaleDateString('pt-BR', {day: '2-digit', month:'short'});
+                            return `
+                            <div>
+                                <h4 class="text-xs font-bold text-slate-400 mb-3 uppercase tracking-wider pl-2">${dStr}</h4>
+                                <div class="space-y-3">
+                                    ${g.items.map(e => {
+                                        const cat = state.categories.find(c => c.id === e.category) || {id:'Outros', color:'#64748b', icon:'📦'};
+                                        return `
+                                        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 flex items-center justify-between">
+                                            <div class="flex items-center">
+                                                <div class="w-12 h-12 rounded-full flex items-center justify-center text-xl mr-4 shrink-0" style="background-color:${cat.color}15; color:${cat.color}">${cat.icon}</div>
+                                                <div class="overflow-hidden">
+                                                    <h4 class="font-bold text-slate-800 text-sm truncate max-w-[140px]">${e.name}</h4>
+                                                    <p class="text-xs text-slate-500 font-medium mt-0.5">${e.category}</p>
+                                                </div>
+                                            </div>
+                                            <div class="flex flex-col items-end gap-2">
+                                                <div class="font-bold text-slate-800 text-sm">- ${formatCurrency(e.amount)}</div>
+                                                <div class="flex gap-3">
+                                                    <button onclick="window.app.openEditExpense('${e.id}')" class="text-slate-400 hover:text-blue-500"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                                                    <button onclick="window.app.confirmDelete('${e.id}', '${e.name}', ${e.amount})" class="text-slate-400 hover:text-red-500"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                                                </div>
+                                            </div>
+                                        </div>`;
+                                    }).join('')}
+                                </div>
+                            </div>`;
+                        }).join('')}
+                    </div>
+                `}
+            </div>`;
+            document.getElementById('main-content').innerHTML = html;
+        }
+
+        function renderFormCategories() {
+            const container = document.getElementById('categories-container');
+            if(!container) return;
+            const activeId = document.querySelector('.cat-btn.bg-slate-800')?.dataset?.id || (state.editingExpense ? state.editingExpense.category : state.categories[0]?.id);
+            
+            window.app.selectCat = (id) => {
+                document.querySelectorAll('.cat-btn').forEach(b => {
+                    b.classList.remove('bg-slate-800', 'text-white');
+                    b.classList.add('bg-white', 'text-slate-500');
+                });
+                const sel = document.querySelector(`.cat-btn[data-id="${id}"]`);
+                if(sel) {
+                    sel.classList.remove('bg-white', 'text-slate-500');
+                    sel.classList.add('bg-slate-800', 'text-white');
+                }
+            };
+
+            container.innerHTML = `
+                <div class="flex flex-wrap gap-2">
+                    ${state.categories.map(c => `
+                        <button type="button" onclick="window.app.selectCat('${c.id}')" data-id="${c.id}" class="cat-btn px-4 py-2.5 rounded-full text-sm font-bold transition-all border ${c.id === activeId ? 'bg-slate-800 text-white' : 'bg-white text-slate-500 border-slate-200'}">
+                            <span class="mr-1">${c.icon}</span> ${c.id}
+                        </button>
+                    `).join('')}
+                    <button type="button" onclick="document.getElementById('new-cat-form').classList.toggle('hidden')" class="px-4 py-2.5 rounded-full text-sm font-bold border border-dashed bg-white text-slate-400">+ Nova</button>
+                </div>
+            `;
+        }
+
+        function renderForm() {
+            const ed = state.editingExpense;
+            const dt = ed ? ed.date : new Date().toISOString().split('T')[0];
+            const amStr = ed ? formatCurrency(ed.amount) : '';
+            
+            let html = `
+            <div class="bg-white min-h-screen z-50 absolute inset-0 flex flex-col slide-in">
+                <header class="p-4 flex items-center border-b border-slate-100">
+                    <button onclick="window.app.setView('${ed ? 'history' : 'dashboard'}')" class="p-2 text-slate-400 hover:text-slate-800 bg-slate-50 rounded-full"><i data-lucide="arrow-left" class="w-5 h-5"></i></button>
+                    <h2 class="ml-4 text-lg font-bold text-slate-800">${ed ? 'Editar Despesa' : 'Nova Despesa'}</h2>
+                </header>
+
+                <form onsubmit="window.app.saveExpense(event)" class="p-6 flex-1 flex flex-col">
+                    <div class="mb-8 mt-4 text-center">
+                        <p class="text-sm text-emerald-600 mb-2 font-bold uppercase">Valor do Gasto</p>
+                        <input id="expAmount" type="text" oninput="window.app.maskCurrency(this)" value="${amStr}" placeholder="R$ 0,00" class="text-5xl font-bold text-center text-slate-800 w-full bg-transparent outline-none placeholder:text-slate-200" required>
+                    </div>
+                    
+                    <div class="mb-6">
+                        <label class="block text-xs font-bold text-slate-400 uppercase mb-2">Descrição</label>
+                        <input id="expName" type="text" value="${ed ? ed.name : ''}" placeholder="Ex: Almoço" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:border-blue-500 font-medium">
+                    </div>
+
+                    <div class="mb-6">
+                        <label class="block text-xs font-bold text-slate-400 uppercase mb-3">Categoria</label>
+                        <div id="categories-container"></div>
+                        
+                        <div id="new-cat-form" class="hidden mt-4 p-4 bg-slate-50 rounded-2xl border border-slate-200">
+                            <h4 class="text-xs font-bold text-slate-500 mb-3 uppercase">Criar Nova</h4>
+                            <div class="flex gap-3 mb-3">
+                                <div class="w-16"><input id="newCatIcon" type="text" maxlength="2" value="✨" class="w-full p-2 border rounded-xl text-center outline-none"></div>
+                                <div class="flex-1"><input id="newCatName" type="text" placeholder="Nome" class="w-full p-2 border rounded-xl outline-none text-sm"></div>
+                                <div class="w-12"><input id="newCatColor" type="color" value="#3b82f6" class="w-full h-[38px] border rounded-xl cursor-pointer p-0.5"></div>
+                            </div>
+                            <button type="button" onclick="window.app.saveNewCategory()" class="w-full py-2 bg-slate-800 text-white text-sm font-bold rounded-xl">Salvar Categoria</button>
+                        </div>
+                    </div>
+
+                    <div class="mb-auto">
+                        <label class="block text-xs font-bold text-slate-400 uppercase mb-2">Data</label>
+                        <input id="expDate" type="date" value="${dt}" required class="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:border-blue-500 text-slate-700 font-medium">
+                    </div>
+
+                    <button id="saveExpBtn" type="submit" ${!amStr ? 'disabled' : ''} class="w-full bg-blue-600 text-white font-bold text-lg py-4 mt-6 rounded-2xl shadow-xl hover:bg-blue-700 disabled:opacity-50">
+                        ${ed ? 'Salvar Alterações' : 'Confirmar Despesa'}
+                    </button>
+                </form>
+            </div>`;
+            document.getElementById('main-content').innerHTML = html;
+            renderFormCategories();
+        }
+
+        window.app.approveUser = async (id) => { await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'accounts', id), {status: 'approved'}); render(); };
+        window.app.rejectUser = async (id) => { await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'accounts', id)); render(); };
+        window.app.suspendUser = async (id) => { await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'accounts', id), {status: 'pending'}); render(); };
+
+        function renderAdminPanel() {
+            const pendings = state.accounts.filter(a => a.status === 'pending');
+            const actives = state.accounts.filter(a => a.status === 'approved' && a.role !== 'admin');
+
+            let html = `
+            <div class="p-6 bg-slate-50 min-h-screen animate-in absolute inset-0 z-50">
+                <header class="flex items-center justify-between mb-8">
+                    <div class="flex items-center gap-3">
+                        <button onclick="window.app.setView('dashboard')" class="p-2 bg-white rounded-full shadow-sm text-slate-400 hover:text-slate-800"><i data-lucide="arrow-left" class="w-5 h-5"></i></button>
+                        <h2 class="text-xl font-bold text-slate-800 flex items-center gap-2"><i data-lucide="shield-check" class="text-blue-600"></i> Painel Master</h2>
+                    </div>
+                </header>
+
+                <div class="mb-8">
+                    <h3 class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-4 flex items-center gap-2"><i data-lucide="alert-circle" class="w-4 h-4 text-orange-500"></i> Fila (${pendings.length})</h3>
+                    ${pendings.length === 0 ? '<p class="text-slate-400 text-sm italic bg-white p-4 rounded-xl text-center">Nenhum usuário pendente.</p>' : `
+                        <div class="space-y-3">
+                            ${pendings.map(u => `
+                                <div class="bg-white p-4 rounded-2xl shadow-sm border border-orange-100 flex flex-col gap-3">
+                                    <span class="font-semibold text-slate-700">${u.email}</span>
+                                    <div class="flex gap-2">
+                                        <button onclick="window.app.approveUser('${u.id}')" class="flex-1 bg-emerald-100 text-emerald-700 font-bold py-2 rounded-xl flex justify-center items-center gap-1 hover:bg-emerald-200"><i data-lucide="user-check" class="w-4 h-4"></i> Aprovar</button>
+                                        <button onclick="window.app.rejectUser('${u.id}')" class="flex-1 bg-red-50 text-red-600 font-bold py-2 rounded-xl flex justify-center items-center gap-1 hover:bg-red-100"><i data-lucide="user-x" class="w-4 h-4"></i> Rejeitar</button>
+                                    </div>
+                                </div>`).join('')}
+                        </div>
+                    `}
+                </div>
+                <div>
+                    <h3 class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-4">Usuários Ativos (${actives.length})</h3>
+                    <div class="space-y-3">
+                        ${actives.map(u => `
+                            <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-100 flex items-center justify-between">
+                                <span class="font-medium text-slate-600 text-sm truncate">${u.email}</span>
+                                <button onclick="window.app.suspendUser('${u.id}')" class="text-xs text-orange-500 font-bold bg-orange-50 px-3 py-1 rounded-full">Suspender</button>
+                            </div>`).join('')}
+                    </div>
+                </div>
+            </div>`;
+            document.getElementById('main-content').innerHTML = html;
+        }
+
+        function renderPending() {
+            document.getElementById('main-content').innerHTML = `
+            <div class="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center absolute inset-0 z-50">
+                <i data-lucide="lock" class="w-16 h-16 text-slate-300 mb-6"></i>
+                <h2 class="text-2xl font-bold text-slate-800 mb-2">Aguardando Aprovação</h2>
+                <p class="text-slate-500 mb-8 max-w-xs">Sua conta foi criada. Um administrador precisa liberar seu acesso.</p>
+                <button onclick="window.app.logout()" class="px-6 py-3 bg-slate-200 text-slate-700 font-bold rounded-full">Sair</button>
+            </div>`;
+        }
+
+        // --- Core Render Engine ---
+        function render() {
+            const nav = document.getElementById('bottom-nav');
+            
+            if (state.view === 'auth') {
+                nav.classList.add('hidden');
+                renderAuth();
+            } else if (state.view === 'pending') {
+                nav.classList.add('hidden');
+                renderPending();
+            } else if (state.view === 'admin') {
+                nav.classList.add('hidden');
+                renderAdminPanel();
+            } else if (state.view === 'add' || state.view === 'edit') {
+                nav.classList.add('hidden');
+                renderForm();
+            } else {
+                nav.classList.remove('hidden');
+                document.querySelectorAll('.nav-btn').forEach(btn => {
+                    if(btn.dataset.view === state.view) {
+                        btn.classList.add('text-blue-600'); btn.classList.remove('text-slate-400');
+                    } else {
+                        btn.classList.remove('text-blue-600'); btn.classList.add('text-slate-400');
+                    }
+                });
+
+                if (state.view === 'dashboard') renderDashboard();
+                if (state.view === 'reports') renderReports();
+                if (state.view === 'history') renderHistory();
+            }
+            
+            // Renderiza os ícones após qualquer injeção de HTML
+            lucide.createIcons();
+        }
+    </script>
+</body>
+</html>
